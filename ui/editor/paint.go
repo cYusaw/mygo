@@ -392,6 +392,14 @@ func (ed *editor) lineIndent(line int) int {
 	// Read only through the first nonblank chunk. A line of compact JSON
 	// can span thousands of chunks even when it has no indentation.
 	indent := func(i int) (width int, nonblank bool) {
+		if l := ed.view.lines.m[i]; l != nil {
+			if l.indentTab != tab {
+				l.indentWidth = indentWidth(l.text, tab)
+				l.indentNonBlank = strings.TrimSpace(l.text) != ""
+				l.indentTab = tab
+			}
+			return l.indentWidth, l.indentNonBlank
+		}
 		start, end := t.LineRange(i)
 		leading := true
 		t.Chunks(start, end, func(s string) bool {

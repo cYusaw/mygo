@@ -192,6 +192,46 @@ type lineLayout struct {
 	// spaces are the bytes of the line where spaces other than U+0020
 	// start, in order, which are outlined with the view's invisibles.
 	spaces []int
+	// key caches the hash of disp, segs, rows, toks, and rowHeight for rowKey.
+	key   uint64
+	keyOK bool
+	// Cached indentation for lineIndent when indentTab matches tabSize.
+	indentWidth    int
+	indentTab      int
+	indentNonBlank bool
+}
+
+// layoutKey returns the cached hash of the line layout fields that rowKey
+// depends on (disp, segs, rows, toks, and rowHeight).
+func (l *lineLayout) layoutKey() uint64 {
+	if l.keyOK {
+		return l.key
+	}
+	var h hasher
+	h.reset()
+	h.str(l.disp)
+	// What its spaces show: a tab, an invisible character in its box or
+	// plain ones can show the same text.
+	h.int(len(l.segs))
+	for _, s := range l.segs {
+		h.int(s.disp)
+		h.int(int(s.kind))
+	}
+	h.int(len(l.rows))
+	for _, r := range l.rows {
+		h.int(r.from)
+		h.int(r.to)
+		h.f32(r.indent)
+	}
+	h.int(len(l.toks))
+	for _, t := range l.toks {
+		h.int(t.End)
+		h.int(int(t.Kind))
+	}
+	h.f32(l.rowHeight)
+	l.key = h.sum()
+	l.keyOK = true
+	return l.key
 }
 
 // dispSeg maps a run of the displayed text to the line's: text, a tab
@@ -1194,6 +1234,7 @@ func (v *view) line(n int) *lineLayout {
 			v.tokScratch, l.exact = v.tokens(n, l.text, v.tokScratch[:0])
 			if !slices.Equal(l.toks, v.tokScratch) {
 				l.toks = append(l.toks[:0], v.tokScratch...)
+				l.keyOK = false
 				l.rainbow.ok = false
 				v.depths.invalidate(n)
 				if v.styled {

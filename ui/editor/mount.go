@@ -668,7 +668,7 @@ func (ed *editor) optionsKey() uint64 {
 		ed.hash = h
 	}
 	o := &ed.o
-	h.h.Reset()
+	h.reset()
 	h.bool(o.readOnly)
 	h.str(o.font.Family)
 	h.f32(o.font.Size)
@@ -743,34 +743,48 @@ func (ed *editor) optionsKey() uint64 {
 }
 
 // hasher hashes what a row or the overlay paints.
-type hasher struct{ h maphash.Hash }
+type hasher struct{ s uint64 }
 
 func newHasher() *hasher {
 	h := &hasher{}
-	h.h.SetSeed(hashSeed)
+	h.reset()
 	return h
 }
 
-func (h *hasher) int(v int) {
-	var b [8]byte
-	for i := range b {
-		b[i] = byte(v >> (8 * i))
-	}
-	h.h.Write(b[:])
+func (h *hasher) reset() { h.s = 0xcbf29ce484222325 }
+
+func (h *hasher) u64(v uint64) {
+	h.s ^= v + 0x9e3779b97f4a7c15 + (h.s << 6) + (h.s >> 2)
 }
 
-func (h *hasher) f32(v float32) { h.int(int(math.Float32bits(v))) }
-func (h *hasher) f64(v float64) { h.int(int(math.Float64bits(v))) }
-func (h *hasher) str(s string)  { h.int(len(s)); h.h.WriteString(s) }
-func (h *hasher) bool(b bool) {
-	if b {
-		h.int(1)
-	} else {
-		h.int(0)
+func (h *hasher) int(v int)     { h.u64(uint64(v)) }
+func (h *hasher) f32(v float32) { h.u64(uint64(math.Float32bits(v))) }
+func (h *hasher) f64(v float64) { h.u64(math.Float64bits(v)) }
+func (h *hasher) str(s string) {
+	h.u64(uint64(len(s)))
+	if s != "" {
+		h.u64(maphash.String(hashSeed, s))
 	}
 }
-func (h *hasher) color(c style.Color) { h.int(int(c.R) | int(c.G)<<8 | int(c.B)<<16 | int(c.A)<<24) }
-func (h *hasher) sum() uint64         { return h.h.Sum64() }
+func (h *hasher) bool(b bool) {
+	if b {
+		h.u64(1)
+	} else {
+		h.u64(0)
+	}
+}
+func (h *hasher) color(c style.Color) {
+	h.u64(uint64(c.R) | uint64(c.G)<<8 | uint64(c.B)<<16 | uint64(c.A)<<24)
+}
+func (h *hasher) sum() uint64 {
+	x := h.s
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	x ^= x >> 31
+	return x
+}
 
 // hashInlayColors adds the colors of l's inlays to h: a color set
 // alone repaints the same displayed text.
@@ -792,7 +806,7 @@ func (ed *editor) rowKey(line int, g lineGeometry) uint64 {
 		h = newHasher()
 		ed.hash = h
 	}
-	h.h.Reset()
+	h.reset()
 	h.int(ed.lookGen)
 	h.f32(ed.r.W)
 	h.f32(ed.textX)
@@ -809,25 +823,8 @@ func (ed *editor) rowKey(line int, g lineGeometry) uint64 {
 	h.bool(ed.focused)
 	h.int(int(ed.o.whitespace))
 	l := v.line(line)
-	h.str(l.disp)
-	// What its spaces show: a tab, an invisible character in its box or
-	// plain ones can show the same text.
-	for _, s := range l.segs {
-		h.int(s.disp)
-		h.int(int(s.kind))
-	}
-	h.int(len(l.rows))
-	for _, r := range l.rows {
-		h.int(r.from)
-		h.int(r.to)
-		h.f32(r.indent)
-	}
-	for _, t := range l.toks {
-		h.int(t.End)
-		h.int(int(t.Kind))
-	}
+	h.u64(l.layoutKey())
 	v.hashInlayColors(h, l)
-	h.f32(l.rowHeight)
 	if v.bracketColors {
 		depth, known := ed.bracketDepth(line)
 		h.int(depth)
@@ -992,7 +989,7 @@ func (ed *editor) overlayKey() uint64 {
 		ed.hash = h
 	}
 	sticky := ed.stickyKeys()
-	h.h.Reset()
+	h.reset()
 	h.int(ed.lookGen)
 	h.bool(ed.caretsOn)
 	h.bool(ed.focused)
@@ -1102,7 +1099,11 @@ func (ed *editor) overlayKey() uint64 {
 // backgroundKey hashes the background and gutter border under the lines.
 func (ed *editor) backgroundKey(w, h float32) uint64 {
 	hs := ed.hash
-	hs.h.Reset()
+	if hs == nil {
+		hs = newHasher()
+		ed.hash = hs
+	}
+	hs.reset()
 	hs.int(ed.lookGen)
 	hs.f32(w)
 	hs.f32(h)
